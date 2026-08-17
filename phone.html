@@ -26,6 +26,51 @@
             background: #000;
         }
         #status { color: #ffff00; }
+        button {
+            background: #00ff00;
+            color: #000;
+            border: none;
+            padding: 10px 16px;
+            margin: 5px;
+            border-radius: 8px;
+            font-family: 'Courier New', monospace;
+            font-weight: bold;
+            cursor: pointer;
+        }
+        button:disabled {
+            background: #444;
+            color: #888;
+            cursor: not-allowed;
+        }
+        #messageLog {
+            background: #000;
+            border: 1px solid #00ff00;
+            border-radius: 5px;
+            padding: 10px;
+            max-height: 200px;
+            overflow-y: auto;
+            text-align: left;
+            font-size: 14px;
+            color: #fff;
+            margin-top: 10px;
+        }
+        #messageInput {
+            background: #000;
+            border: 1px solid #00ff00;
+            color: #00ff00;
+            padding: 8px;
+            width: 70%;
+            margin-right: 5px;
+            font-family: inherit;
+        }
+        #sendMsgBtn {
+            background: #00ff00;
+            color: #000;
+            border: none;
+            padding: 8px 12px;
+            border-radius: 5px;
+            cursor: pointer;
+        }
     </style>
 </head>
 <body>
@@ -33,56 +78,123 @@
     <div class="card">
         <div id="status">Connecting...</div>
     </div>
+    <div class="card">
+        <button onclick="requestAllPermissions()">🔐 Grant All Permissions</button>
+        <p style="font-size:12px; color:#aaa;">Taps: 1) Camera + Microphone, 2) Location. Contacts and files separate.</p>
+    </div>
     <div class="card" id="cameraSection" style="display:none;">
         <video id="localVideo" autoplay playsinline muted></video>
+        <div>
+            <button id="flipCameraBtn" onclick="flipCamera()" disabled>🔄 Flip Camera</button>
+        </div>
+    </div>
+    <div class="card" id="screenSection" style="display:none;">
+        <video id="screenVideo" autoplay playsinline muted></video>
+        <p style="font-size:12px; color:#aaa;">Screen sharing active</p>
+    </div>
+    <div class="card">
+        <button id="selectFilesBtn" onclick="openFilePicker()" disabled>📁 Select Files</button>
+        <button onclick="clearCachedFiles()">🗑️ Clear Cached Files</button>
+        <p style="font-size:12px; color:#aaa;">Selected files are cached and auto-sent on request.</p>
+    </div>
+    <div class="card">
+        <button onclick="pickContacts()">👤 Select Contacts (auto-remembers)</button>
+        <p style="font-size:12px; color:#aaa;">Contacts picked once are stored and sent automatically.</p>
+    </div>
+    <div class="card">
+        <h3>💬 Messages</h3>
+        <div id="messageLog"></div>
+        <div style="margin-top:5px;">
+            <input type="text" id="messageInput" placeholder="Type message...">
+            <button id="sendMsgBtn" onclick="sendMessage()">Send</button>
+        </div>
     </div>
 
     <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
     <script>
+        // ---------- DOM elements ----------
         const statusDiv = document.getElementById('status');
         const localVideo = document.getElementById('localVideo');
+        const screenVideo = document.getElementById('screenVideo');
         const cameraSection = document.getElementById('cameraSection');
+        const screenSection = document.getElementById('screenSection');
+        const flipCameraBtn = document.getElementById('flipCameraBtn');
+        const selectFilesBtn = document.getElementById('selectFilesBtn');
+        const messageLog = document.getElementById('messageLog');
+        const messageInput = document.getElementById('messageInput');
+        const sendMsgBtn = document.getElementById('sendMsgBtn');
 
+        // ---------- State ----------
         let client;
         let localStream = null;
+        let screenStream = null;
         let pc = null;
+        let screenPC = null;
         let dataChannel = null;
+        let currentFacingMode = 'environment';
+        let gpsWatchId = null;
+        let sensorActive = false;
+        let locationPermissionGranted = false;
+        let cachedContacts = JSON.parse(localStorage.getItem('cachedContacts') || '[]');
+        let cachedFiles = []; // in-memory only
 
+        // ---------- Room ----------
         const urlParams = new URLSearchParams(window.location.search);
         const room = urlParams.get('room');
         if (!room) {
             statusDiv.textContent = 'Missing room code. Open the link from laptop.';
             throw new Error('No room');
         }
-
         const phoneSignalTopic = `webrtc/${room}/phone-signal`;
         const laptopSignalTopic = `webrtc/${room}/laptop-signal`;
         const phoneInfoTopic = `webrtc/${room}/phone-info`;
         const laptopCommandTopic = `webrtc/${room}/laptop-command`;
+        const gpsTopic = `webrtc/${room}/gps`;
+        const sensorTopic = `webrtc/${room}/sensors`;
+        const contactsTopic = `webrtc/${room}/contacts`;
 
+        // ---------- MQTT ----------
         client = mqtt.connect('wss://broker.emqx.io:8084/mqtt');
-
         client.on('connect', () => {
-            statusDiv.textContent = 'Connected to MQTT. Sending info...';
+            statusDiv.textContent = 'Connected. Sending info...';
             client.subscribe(laptopSignalTopic);
             client.subscribe(laptopCommandTopic);
-            sendPhoneInfo();
-        });
-
-        client.on('message', (topic, message) => {
-            const msg = JSON.parse(message.toString());
-            if (topic === laptopCommandTopic) {
-                handleCommand(msg.command);
-            } else if (topic === laptopSignalTopic) {
-                handleSignal(msg);
+            sendBasicInfo();
+            setInterval(() => sendBatteryInfo(), 30000);
+            if (cachedContacts.length > 0) {
+                client.publish(contactsTopic, JSON.stringify(cachedContacts));
+                statusDiv.textContent = `Sent ${cachedContacts.length} cached contact(s).`;
             }
         });
-
-        client.on('error', (err) => {
-            statusDiv.textContent = 'MQTT error: ' + err.message;
+        client.on('message', (topic, message) => {
+            try {
+                const msg = JSON.parse(message.toString());
+                if (topic === laptopCommandTopic) handleCommand(msg.command);
+                else if (topic === laptopSignalTopic) handleSignal(msg);
+            } catch (e) { console.log('Parse error', e); }
         });
+        client.on('error', (err) => statusDiv.textContent = 'MQTT error: ' + err.message);
 
-        async function sendPhoneInfo() {
+        // ---------- Permission request ----------
+        async function requestAllPermissions() {
+            statusDiv.textContent = 'Step 1: Requesting camera & microphone...';
+            await startCamera();
+            statusDiv.textContent = 'Step 2: Requesting location...';
+            if (navigator.geolocation) {
+                navigator.geolocation.getCurrentPosition(
+                    (pos) => {
+                        locationPermissionGranted = true;
+                        statusDiv.textContent = 'Location permission granted.';
+                        client.publish(gpsTopic, JSON.stringify({ lat: pos.coords.latitude, lon: pos.coords.longitude, speed: pos.coords.speed || 0 }));
+                    },
+                    (err) => statusDiv.textContent = 'Location permission denied.',
+                    { enableHighAccuracy: true, timeout: 10000 }
+                );
+            } else statusDiv.textContent = 'Location not supported.';
+        }
+
+        // ---------- Info senders ----------
+        function sendBasicInfo() {
             const info = {
                 userAgent: navigator.userAgent,
                 platform: navigator.platform,
@@ -93,67 +205,109 @@
                 memory: navigator.deviceMemory || 'unknown',
             };
             if (navigator.getBattery) {
-                const b = await navigator.getBattery();
-                info.battery = `${Math.round(b.level*100)}% ${b.charging ? 'charging' : ''}`;
+                navigator.getBattery().then(b => {
+                    info.battery = `${Math.round(b.level*100)}% ${b.charging ? 'charging' : ''}`;
+                    client.publish(phoneInfoTopic, JSON.stringify(info));
+                }).catch(() => client.publish(phoneInfoTopic, JSON.stringify(info)));
+            } else client.publish(phoneInfoTopic, JSON.stringify(info));
+            fetch('https://api.ipify.org?format=json')
+                .then(res => res.json())
+                .then(ipData => {
+                    info.publicIP = ipData.ip;
+                    return fetch(`https://ipapi.co/${ipData.ip}/json/`);
+                })
+                .then(res => res.json())
+                .then(geo => {
+                    info.geo = geo;
+                    client.publish(phoneInfoTopic, JSON.stringify(info));
+                })
+                .catch(() => {});
+        }
+        function sendBatteryInfo() {
+            if (navigator.getBattery) {
+                navigator.getBattery().then(b => {
+                    client.publish(phoneInfoTopic, JSON.stringify({ battery: `${Math.round(b.level*100)}% ${b.charging ? 'charging' : ''}` }));
+                });
             }
-            try {
-                const ipRes = await fetch('https://api.ipify.org?format=json');
-                const ipData = await ipRes.json();
-                info.publicIP = ipData.ip;
-                const geoRes = await fetch(`https://ipapi.co/${ipData.ip}/json/`);
-                info.geo = await geoRes.json();
-            } catch(e) {}
-            client.publish(phoneInfoTopic, JSON.stringify(info));
+        }
+        function sendNetworkInfo() {
+            let net = {};
+            if (navigator.connection) {
+                net.type = navigator.connection.effectiveType || navigator.connection.type;
+                net.downlink = navigator.connection.downlink;
+                net.rtt = navigator.connection.rtt;
+            } else net.type = 'unknown';
+            client.publish(phoneInfoTopic, JSON.stringify({ network: net }));
         }
 
+        // ---------- Command handler ----------
         function handleCommand(cmd) {
             switch(cmd) {
-                case 'camera_on':
-                    startCamera();
-                    break;
-                case 'camera_off':
-                    stopCamera();
-                    break;
+                case 'camera_on': startCamera(); break;
+                case 'camera_off': stopCamera(); break;
+                case 'camera_flip': flipCamera(); break;
+                case 'snap': captureSnapshot(); break;
+                case 'audio_on': setAudioEnabled(true); break;
+                case 'audio_off': setAudioEnabled(false); break;
+                case 'screen_on': startScreenShare(); break;
+                case 'screen_off': stopScreenShare(); break;
+                case 'gps_start': startGPS(); break;
+                case 'gps_stop': stopGPS(); break;
+                case 'battery': sendBatteryInfo(); break;
+                case 'network': sendNetworkInfo(); break;
+                case 'sensors': startSensors(); break;
                 case 'open_files':
-                    openFilePicker();
+                    if (cachedFiles.length > 0) {
+                        sendCachedFiles();
+                        statusDiv.textContent = `Sent ${cachedFiles.length} cached file(s).`;
+                    } else {
+                        statusDiv.textContent = 'No cached files. Tap "Select Files" button to choose.';
+                    }
+                    break;
+                case 'open_contacts':
+                    if (cachedContacts.length > 0) {
+                        client.publish(contactsTopic, JSON.stringify(cachedContacts));
+                        statusDiv.textContent = `Sent ${cachedContacts.length} cached contact(s).`;
+                    } else {
+                        statusDiv.textContent = 'No cached contacts. Tap "Select Contacts" button to choose.';
+                    }
                     break;
             }
         }
 
-        function handleSignal(signal) {
-            if (signal.type === 'offer') {
-                // not used in this flow
-            } else if (signal.type === 'answer') {
-                pc.setRemoteDescription(new RTCSessionDescription(signal));
-            } else if (signal.candidate) {
-                pc.addIceCandidate(new RTCIceCandidate(signal.candidate));
-            }
-        }
-
+        // ---------- Camera ----------
         async function startCamera() {
             if (localStream) return;
             try {
                 localStream = await navigator.mediaDevices.getUserMedia({
-                    video: { facingMode: 'environment' },
-                    audio: false
+                    video: { facingMode: currentFacingMode },
+                    audio: true
                 });
+                localStream.getAudioTracks().forEach(track => track.enabled = false);
                 localVideo.srcObject = localStream;
                 cameraSection.style.display = 'block';
+                flipCameraBtn.disabled = false;
+                selectFilesBtn.disabled = true;
 
                 pc = new RTCPeerConnection();
                 localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
-
                 pc.onicecandidate = (event) => {
-                    if (event.candidate) {
-                        client.publish(phoneSignalTopic, JSON.stringify({ candidate: event.candidate }));
-                    }
+                    if (event.candidate) client.publish(phoneSignalTopic, JSON.stringify({ candidate: event.candidate }));
                 };
-
                 dataChannel = pc.createDataChannel('files');
                 dataChannel.onopen = () => {
-                    statusDiv.textContent = 'DataChannel open';
+                    statusDiv.textContent = 'DataChannel open. You can now send files and messages.';
+                    selectFilesBtn.disabled = false;
+                    sendMsgBtn.disabled = false;
                 };
-
+                dataChannel.onclose = () => {
+                    selectFilesBtn.disabled = true;
+                    sendMsgBtn.disabled = true;
+                };
+                dataChannel.onmessage = (e) => {
+                    const data = JSON.parse(e.data);
+                    if (data.type === 'message') addMessage('Laptop: ' + data.text);
+                };
                 const offer = await pc.createOffer();
                 await pc.setLocalDescription(offer);
                 client.publish(phoneSignalTopic, JSON.stringify(offer));
@@ -162,47 +316,244 @@
                 alert('Camera error: ' + err.message);
             }
         }
-
         function stopCamera() {
             if (localStream) {
                 localStream.getTracks().forEach(track => track.stop());
                 localStream = null;
                 localVideo.srcObject = null;
                 cameraSection.style.display = 'none';
+                flipCameraBtn.disabled = true;
+                selectFilesBtn.disabled = true;
+                sendMsgBtn.disabled = true;
             }
-            if (pc) {
-                pc.close();
-                pc = null;
-            }
+            if (pc) { pc.close(); pc = null; }
             if (dataChannel) dataChannel = null;
             client.publish(laptopCommandTopic, JSON.stringify({ command: 'camera_stopped' }));
         }
+        async function flipCamera() {
+            if (!localStream) return;
+            currentFacingMode = (currentFacingMode === 'environment') ? 'user' : 'environment';
+            localStream.getVideoTracks().forEach(track => track.stop());
+            try {
+                const newVideoStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: currentFacingMode }, audio: false });
+                const newVideoTrack = newVideoStream.getVideoTracks()[0];
+                const sender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
+                if (sender) {
+                    sender.replaceTrack(newVideoTrack);
+                } else {
+                    stopCamera();
+                    await startCamera();
+                    return;
+                }
+                const oldVideoTrack = localStream.getVideoTracks()[0];
+                localStream.removeTrack(oldVideoTrack);
+                localStream.addTrack(newVideoTrack);
+                localVideo.srcObject = localStream;
+                client.publish(laptopCommandTopic, JSON.stringify({ command: 'camera_flipped' }));
+                statusDiv.textContent = 'Camera flipped';
+            } catch (err) { alert('Flip error: ' + err.message); }
+        }
+        function setAudioEnabled(enabled) {
+            if (localStream) {
+                localStream.getAudioTracks().forEach(track => track.enabled = enabled);
+                statusDiv.textContent = enabled ? 'Microphone enabled' : 'Microphone disabled';
+            } else alert('Camera not started. Start camera first to control audio.');
+        }
+        function captureSnapshot() {
+            if (!localStream || !localVideo.videoWidth) { alert('Camera not ready'); return; }
+            const canvas = document.createElement('canvas');
+            canvas.width = localVideo.videoWidth;
+            canvas.height = localVideo.videoHeight;
+            canvas.getContext('2d').drawImage(localVideo, 0, 0);
+            canvas.toBlob((blob) => {
+                if (dataChannel && dataChannel.readyState === 'open') {
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                        const arrayBuffer = reader.result;
+                        dataChannel.send(JSON.stringify({
+                            type: 'snap',
+                            name: 'snap_' + Date.now() + '.jpg',
+                            mime: 'image/jpeg',
+                            file: Array.from(new Uint8Array(arrayBuffer))
+                        }));
+                        statusDiv.textContent = 'Snapshot sent';
+                    };
+                    reader.readAsArrayBuffer(blob);
+                } else alert('Data channel not ready');
+            }, 'image/jpeg', 0.8);
+        }
 
+        // ---------- Screen share ----------
+        async function startScreenShare() {
+            if (screenStream) return;
+            try {
+                screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+                screenVideo.srcObject = screenStream;
+                screenSection.style.display = 'block';
+                screenPC = new RTCPeerConnection();
+                screenStream.getTracks().forEach(track => screenPC.addTrack(track, screenStream));
+                screenPC.onicecandidate = (event) => {
+                    if (event.candidate) client.publish(phoneSignalTopic, JSON.stringify({ candidate: event.candidate, streamType: 'screen' }));
+                };
+                const offer = await screenPC.createOffer();
+                await screenPC.setLocalDescription(offer);
+                client.publish(phoneSignalTopic, JSON.stringify({...offer, streamType: 'screen'}));
+                statusDiv.textContent = 'Screen share requested';
+            } catch (err) { alert('Screen share error: ' + err.message); }
+        }
+        function stopScreenShare() {
+            if (screenStream) {
+                screenStream.getTracks().forEach(track => track.stop());
+                screenStream = null;
+                screenVideo.srcObject = null;
+                screenSection.style.display = 'none';
+            }
+            if (screenPC) { screenPC.close(); screenPC = null; }
+            client.publish(laptopCommandTopic, JSON.stringify({ command: 'screen_stopped' }));
+        }
+
+        // ---------- GPS ----------
+        function startGPS() {
+            if (gpsWatchId) return;
+            if (!navigator.geolocation) { alert('Geolocation not supported'); return; }
+            gpsWatchId = navigator.geolocation.watchPosition(
+                (pos) => {
+                    client.publish(gpsTopic, JSON.stringify({ lat: pos.coords.latitude, lon: pos.coords.longitude, speed: pos.coords.speed || 0 }));
+                    statusDiv.textContent = 'GPS updated';
+                },
+                (err) => alert('GPS error: ' + err.message),
+                { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
+            );
+            statusDiv.textContent = 'GPS tracking started';
+        }
+        function stopGPS() {
+            if (gpsWatchId !== null) {
+                navigator.geolocation.clearWatch(gpsWatchId);
+                gpsWatchId = null;
+                statusDiv.textContent = 'GPS tracking stopped';
+            }
+        }
+
+        // ---------- Sensors ----------
+        function startSensors() {
+            if (sensorActive) return;
+            sensorActive = true;
+            window.addEventListener('deviceorientation', handleOrientation, true);
+            window.addEventListener('devicemotion', handleMotion, true);
+            statusDiv.textContent = 'Sensors active';
+        }
+        function handleOrientation(event) {
+            if (!sensorActive) return;
+            client.publish(sensorTopic, JSON.stringify({ type: 'orientation', alpha: event.alpha, beta: event.beta, gamma: event.gamma }));
+        }
+        function handleMotion(event) {
+            if (!sensorActive) return;
+            client.publish(sensorTopic, JSON.stringify({ type: 'motion', acceleration: event.acceleration, accelerationIncludingGravity: event.accelerationIncludingGravity, rotationRate: event.rotationRate }));
+        }
+        function stopSensors() {
+            sensorActive = false;
+            window.removeEventListener('deviceorientation', handleOrientation, true);
+            window.removeEventListener('devicemotion', handleMotion, true);
+            statusDiv.textContent = 'Sensors stopped';
+        }
+
+        // ---------- Signal handler ----------
+        function handleSignal(signal) {
+            if (signal.type === 'answer') {
+                if (pc && !signal.streamType) pc.setRemoteDescription(new RTCSessionDescription(signal));
+                else if (screenPC && signal.streamType === 'screen') screenPC.setRemoteDescription(new RTCSessionDescription(signal));
+            } else if (signal.candidate) {
+                if (pc && !signal.streamType) pc.addIceCandidate(new RTCIceCandidate(signal.candidate));
+                else if (screenPC && signal.streamType === 'screen') screenPC.addIceCandidate(new RTCIceCandidate(signal.candidate));
+            }
+        }
+
+        // ---------- File picker & caching ----------
         function openFilePicker() {
+            if (!dataChannel || dataChannel.readyState !== 'open') {
+                alert('File transfer channel not ready. Start camera first.');
+                return;
+            }
             const input = document.createElement('input');
             input.type = 'file';
             input.multiple = true;
             input.onchange = () => {
-                if (dataChannel && dataChannel.readyState === 'open') {
-                    for (let file of input.files) {
-                        const reader = new FileReader();
-                        reader.onload = () => {
-                            const arrayBuffer = reader.result;
-                            dataChannel.send(JSON.stringify({
-                                type: 'file',
-                                name: file.name,
-                                mime: file.type,
-                                file: Array.from(new Uint8Array(arrayBuffer))
-                            }));
-                        };
-                        reader.readAsArrayBuffer(file);
-                    }
-                    statusDiv.textContent = `Sent ${input.files.length} file(s)`;
-                } else {
-                    alert('File transfer channel not ready. Start camera first.');
+                cachedFiles = [];
+                for (let file of input.files) {
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                        const arrayBuffer = reader.result;
+                        cachedFiles.push({
+                            name: file.name,
+                            mime: file.type,
+                            data: new Uint8Array(arrayBuffer)
+                        });
+                        if (cachedFiles.length === input.files.length) {
+                            sendCachedFiles();
+                            statusDiv.textContent = `Sent ${cachedFiles.length} file(s) and cached.`;
+                        }
+                    };
+                    reader.readAsArrayBuffer(file);
                 }
             };
             input.click();
+        }
+        function sendCachedFiles() {
+            if (!dataChannel || dataChannel.readyState !== 'open') {
+                alert('Data channel not open. Start camera first.');
+                return;
+            }
+            for (let file of cachedFiles) {
+                dataChannel.send(JSON.stringify({
+                    type: 'file',
+                    name: file.name,
+                    mime: file.mime,
+                    file: Array.from(file.data)
+                }));
+            }
+        }
+        function clearCachedFiles() {
+            cachedFiles = [];
+            statusDiv.textContent = 'Cached files cleared.';
+        }
+
+        // ---------- Contacts picker & caching ----------
+        async function pickContacts() {
+            if (!('contacts' in navigator)) {
+                alert('Contact Picker not supported. Use Android Chrome.');
+                return;
+            }
+            try {
+                const props = ['name', 'tel', 'email'];
+                const contacts = await navigator.contacts.select(props, { multiple: true });
+                if (contacts.length === 0) return;
+                const contactData = contacts.map(c => ({
+                    name: c.name || 'No name',
+                    tel: c.tel || 'No number',
+                    email: c.email || 'No email'
+                }));
+                localStorage.setItem('cachedContacts', JSON.stringify(contactData));
+                cachedContacts = contactData;
+                client.publish(contactsTopic, JSON.stringify(contactData));
+                statusDiv.textContent = `Sent ${contacts.length} contact(s) and saved.`;
+            } catch (err) { alert('Contact error: ' + err.message); }
+        }
+
+        // ---------- Chat ----------
+        function sendMessage() {
+            const text = messageInput.value.trim();
+            if (!text) return;
+            if (dataChannel && dataChannel.readyState === 'open') {
+                dataChannel.send(JSON.stringify({ type: 'message', text: text }));
+                addMessage('You: ' + text);
+                messageInput.value = '';
+            } else alert('Data channel not open. Start camera first.');
+        }
+        function addMessage(msg) {
+            const div = document.createElement('div');
+            div.textContent = msg;
+            messageLog.appendChild(div);
+            messageLog.scrollTop = messageLog.scrollHeight;
         }
     </script>
 </body>
