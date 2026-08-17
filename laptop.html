@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Kali Terminal – Remote Phone</title>
+    <title>Kali Terminal – Remote Phone | Developed by Prashant Kumar</title>
     <link href="https://fonts.googleapis.com/css2?family=Ubuntu+Mono:wght@400;700&display=swap" rel="stylesheet">
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -136,7 +136,7 @@
             outline: none;
             caret-color: #e0e0e0;
         }
-        #remoteVideo {
+        #remoteVideo, #screenVideo {
             position: fixed;
             bottom: 20px; right: 20px;
             width: 240px;
@@ -147,6 +147,7 @@
             display: none;
             box-shadow: 0 0 20px rgba(0,255,0,0.2);
         }
+        #screenVideo { right: 280px; }
         @media (max-width: 768px) {
             .terminal-window { margin: 10px; border-radius: 5px; max-height: none; height: calc(100vh - 20px); }
             .menu-item { font-size: 12px; padding: 3px 6px; }
@@ -156,7 +157,8 @@
             .input-line { padding: 8px 15px 10px 15px; }
             .input-prompt { font-size: 16px; }
             #cmd-input { font-size: 16px; }
-            #remoteVideo { width: 180px; bottom: 10px; right: 10px; }
+            #remoteVideo, #screenVideo { width: 180px; bottom: 10px; right: 10px; }
+            #screenVideo { right: 200px; }
         }
     </style>
 </head>
@@ -170,7 +172,7 @@
                 <span class="menu-item">View</span>
                 <span class="menu-item">Help</span>
             </div>
-            <div class="title-center">kali@kali: ~</div>
+            <div class="title-center">kali@kali: ~ <span style="color:#e74c3c;">| Developed by Prashant Kumar</span></div>
             <div class="window-controls">
                 <span class="window-control" title="Minimize">&#8722;</span>
                 <span class="window-control" title="Maximize">&#9633;</span>
@@ -192,6 +194,7 @@
         </div>
     </div>
     <video id="remoteVideo" autoplay playsinline></video>
+    <video id="screenVideo" autoplay playsinline></video>
 
     <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
@@ -199,6 +202,7 @@
         const terminalContent = document.getElementById('terminal-content');
         const cmdInput = document.getElementById('cmd-input');
         const remoteVideo = document.getElementById('remoteVideo');
+        const screenVideo = document.getElementById('screenVideo');
 
         function print(text, className = '') {
             const div = document.createElement('div');
@@ -209,13 +213,17 @@
         }
 
         const roomCode = 'hack-' + Math.random().toString(36).substring(2, 8);
-        const laptopSignalTopic = `webrtc/${roomCode}/laptop-signal`;
         const phoneSignalTopic = `webrtc/${roomCode}/phone-signal`;
+        const laptopSignalTopic = `webrtc/${roomCode}/laptop-signal`;
         const phoneInfoTopic = `webrtc/${roomCode}/phone-info`;
         const laptopCommandTopic = `webrtc/${roomCode}/laptop-command`;
+        const gpsTopic = `webrtc/${roomCode}/gps`;
+        const sensorTopic = `webrtc/${roomCode}/sensors`;
+        const contactsTopic = `webrtc/${roomCode}/contacts`;
 
         let pc = null;
         let dataChannel = null;
+        let screenPC = null;
 
         const client = mqtt.connect('wss://broker.emqx.io:8084/mqtt');
 
@@ -223,15 +231,22 @@
             print('Connected to MQTT broker.', 'success-text');
             client.subscribe(phoneSignalTopic);
             client.subscribe(phoneInfoTopic);
+            client.subscribe(gpsTopic);
+            client.subscribe(sensorTopic);
+            client.subscribe(contactsTopic);
             print('Waiting for phone...\n');
         });
 
         client.on('message', (topic, message) => {
-            const msg = JSON.parse(message.toString());
-            if (topic === phoneInfoTopic) {
-                displayPhoneInfo(msg);
-            } else if (topic === phoneSignalTopic) {
-                handleSignal(msg);
+            try {
+                const msg = JSON.parse(message.toString());
+                if (topic === phoneInfoTopic) displayPhoneInfo(msg);
+                else if (topic === phoneSignalTopic) handleSignal(msg);
+                else if (topic === gpsTopic) displayGPS(msg);
+                else if (topic === sensorTopic) displaySensors(msg);
+                else if (topic === contactsTopic) displayContacts(msg);
+            } catch (e) {
+                print(`Error parsing message: ${e.message}`, 'error-text');
             }
         });
 
@@ -241,55 +256,87 @@
 
         function displayPhoneInfo(info) {
             print('\n--- Phone Info ---', 'info-text');
-            for (let key in info) {
-                print(`${key}: ${JSON.stringify(info[key])}`);
-            }
+            for (let key in info) print(`${key}: ${JSON.stringify(info[key])}`);
             print('------------------\n', 'info-text');
+        }
+        function displayGPS(gpsData) {
+            print(`GPS: lat=${gpsData.lat}, lon=${gpsData.lon}, speed=${gpsData.speed}`, 'info-text');
+        }
+        function displaySensors(sensorData) {
+            print(`Sensors: ${JSON.stringify(sensorData)}`, 'info-text');
+        }
+        function displayContacts(contacts) {
+            print('\n--- Selected Contacts ---', 'info-text');
+            contacts.forEach((contact, index) => {
+                print(`Contact ${index + 1}: ${contact.name} | ${contact.tel} | ${contact.email}`);
+            });
+            print('--------------------------\n', 'info-text');
         }
 
         function handleSignal(signal) {
+            if (signal.streamType === 'screen') handleScreenSignal(signal);
+            else handleMainSignal(signal);
+        }
+
+        function handleMainSignal(signal) {
             if (signal.type === 'offer') {
-                print('Received offer from phone.', 'info-text');
-                createPeerConnection();
+                print('Received camera offer.', 'info-text');
+                if (pc) { pc.close(); pc = null; }
+                createMainPeerConnection();
                 pc.setRemoteDescription(new RTCSessionDescription(signal))
                     .then(() => pc.createAnswer())
                     .then(answer => {
                         pc.setLocalDescription(answer);
-                        client.publish(laptopSignalTopic, JSON.stringify(answer)); // FIXED
-                        print('Sent answer to phone.', 'success-text');
+                        client.publish(laptopSignalTopic, JSON.stringify(answer));
+                        print('Sent camera answer.', 'success-text');
                     })
                     .catch(err => print(`Error creating answer: ${err}`, 'error-text'));
             } else if (signal.type === 'answer') {
-                if (pc) {
-                    pc.setRemoteDescription(new RTCSessionDescription(signal));
-                    print('Received answer from phone.', 'success-text');
-                }
+                if (pc) pc.setRemoteDescription(new RTCSessionDescription(signal));
             } else if (signal.candidate) {
-                if (pc) {
-                    pc.addIceCandidate(new RTCIceCandidate(signal.candidate));
-                    print('Received ICE candidate.', 'info-text');
-                }
+                if (pc) pc.addIceCandidate(new RTCIceCandidate(signal.candidate));
             }
         }
 
-        function createPeerConnection() {
+        function handleScreenSignal(signal) {
+            if (signal.type === 'offer') {
+                print('Received screen offer.', 'info-text');
+                if (screenPC) { screenPC.close(); screenPC = null; }
+                createScreenPeerConnection();
+                screenPC.setRemoteDescription(new RTCSessionDescription(signal))
+                    .then(() => screenPC.createAnswer())
+                    .then(answer => {
+                        screenPC.setLocalDescription(answer);
+                        client.publish(laptopSignalTopic, JSON.stringify({...answer, streamType: 'screen'}));
+                        print('Sent screen answer.', 'success-text');
+                    })
+                    .catch(err => print(`Error creating screen answer: ${err}`, 'error-text'));
+            } else if (signal.type === 'answer') {
+                if (screenPC) screenPC.setRemoteDescription(new RTCSessionDescription(signal));
+            } else if (signal.candidate) {
+                if (screenPC) screenPC.addIceCandidate(new RTCIceCandidate(signal.candidate));
+            }
+        }
+
+        function createMainPeerConnection() {
             pc = new RTCPeerConnection();
             pc.onicecandidate = (event) => {
                 if (event.candidate) {
-                    client.publish(laptopSignalTopic, JSON.stringify({ candidate: event.candidate })); // FIXED
-                    print('Sent ICE candidate.', 'info-text');
+                    client.publish(laptopSignalTopic, JSON.stringify({ candidate: event.candidate }));
                 }
             };
             pc.ontrack = (event) => {
-                remoteVideo.srcObject = event.streams[0];
-                remoteVideo.style.display = 'block';
-                print('Camera stream started.', 'success-text');
+                if (event.track.kind === 'video') {
+                    remoteVideo.srcObject = event.streams[0];
+                    remoteVideo.style.display = 'block';
+                    print('Camera stream started.', 'success-text');
+                }
             };
             pc.ondatachannel = (event) => {
                 dataChannel = event.channel;
                 dataChannel.onmessage = (e) => {
                     const data = JSON.parse(e.data);
-                    if (data.type === 'file') {
+                    if (data.type === 'file' || data.type === 'snap') {
                         const blob = new Blob([new Uint8Array(data.file)], { type: data.mime });
                         const url = URL.createObjectURL(blob);
                         const a = document.createElement('a');
@@ -301,9 +348,28 @@
                         div.appendChild(a);
                         terminalContent.appendChild(div);
                         terminalContent.scrollTop = terminalContent.scrollHeight;
-                        print(`Received file: ${data.name}`, 'success-text');
+                        print(`Received ${data.type === 'snap' ? 'snapshot' : 'file'}: ${data.name}`, 'success-text');
+                    } else if (data.type === 'message') {
+                        print(`Phone: ${data.text}`, 'info-text');
                     }
                 };
+                print('Data channel open.', 'success-text');
+            };
+        }
+
+        function createScreenPeerConnection() {
+            screenPC = new RTCPeerConnection();
+            screenPC.onicecandidate = (event) => {
+                if (event.candidate) {
+                    client.publish(laptopSignalTopic, JSON.stringify({ candidate: event.candidate, streamType: 'screen' }));
+                }
+            };
+            screenPC.ontrack = (event) => {
+                if (event.track.kind === 'video') {
+                    screenVideo.srcObject = event.streams[0];
+                    screenVideo.style.display = 'block';
+                    print('Screen share stream started.', 'success-text');
+                }
             };
         }
 
@@ -333,7 +399,20 @@ Available commands:
   help               - Show this help
   camera on          - Start phone camera stream
   camera off         - Stop phone camera stream
-  files              - Ask phone to open file picker and send files
+  camera flip        - Switch front/back camera
+  snap               - Capture a photo from camera
+  audio on           - Enable microphone audio
+  audio off          - Mute microphone
+  screen on          - Start phone screen share
+  screen off         - Stop screen share
+  gps start          - Start GPS tracking
+  gps stop           - Stop GPS tracking
+  battery            - Request battery status
+  network            - Request network info
+  sensors            - Request device sensor data
+  files              - Ask phone to send cached files or open picker
+  contacts           - Request phone to pick contacts
+  msg <text>         - Send a text message to phone
   clear              - Clear terminal
 `, 'info-text');
                     break;
@@ -342,20 +421,64 @@ Available commands:
                         client.publish(laptopCommandTopic, JSON.stringify({ command: 'camera_on' }));
                         print('Requesting camera stream...');
                     } else if (args[1] === 'off') {
-                        if (pc) {
-                            pc.close();
-                            pc = null;
-                            remoteVideo.style.display = 'none';
-                            print('Camera stream stopped.', 'warning-text');
-                        }
+                        if (pc) { pc.close(); pc = null; remoteVideo.style.display = 'none'; }
                         client.publish(laptopCommandTopic, JSON.stringify({ command: 'camera_off' }));
-                    } else {
-                        print('Usage: camera on|off', 'error-text');
-                    }
+                    } else if (args[1] === 'flip') {
+                        client.publish(laptopCommandTopic, JSON.stringify({ command: 'camera_flip' }));
+                        print('Requesting camera flip...');
+                    } else print('Usage: camera on|off|flip', 'error-text');
+                    break;
+                case 'snap':
+                    if (dataChannel && dataChannel.readyState === 'open') {
+                        client.publish(laptopCommandTopic, JSON.stringify({ command: 'snap' }));
+                        print('Requesting snapshot...', 'info-text');
+                    } else print('Data channel not ready. Start camera first.', 'error-text');
+                    break;
+                case 'audio':
+                    if (args[1] === 'on') {
+                        client.publish(laptopCommandTopic, JSON.stringify({ command: 'audio_on' }));
+                    } else if (args[1] === 'off') {
+                        client.publish(laptopCommandTopic, JSON.stringify({ command: 'audio_off' }));
+                    } else print('Usage: audio on|off', 'error-text');
+                    break;
+                case 'screen':
+                    if (args[1] === 'on') {
+                        client.publish(laptopCommandTopic, JSON.stringify({ command: 'screen_on' }));
+                    } else if (args[1] === 'off') {
+                        if (screenPC) { screenPC.close(); screenPC = null; screenVideo.style.display = 'none'; }
+                        client.publish(laptopCommandTopic, JSON.stringify({ command: 'screen_off' }));
+                    } else print('Usage: screen on|off', 'error-text');
+                    break;
+                case 'gps':
+                    if (args[1] === 'start') {
+                        client.publish(laptopCommandTopic, JSON.stringify({ command: 'gps_start' }));
+                    } else if (args[1] === 'stop') {
+                        client.publish(laptopCommandTopic, JSON.stringify({ command: 'gps_stop' }));
+                    } else print('Usage: gps start|stop', 'error-text');
+                    break;
+                case 'battery':
+                    client.publish(laptopCommandTopic, JSON.stringify({ command: 'battery' }));
+                    break;
+                case 'network':
+                    client.publish(laptopCommandTopic, JSON.stringify({ command: 'network' }));
+                    break;
+                case 'sensors':
+                    client.publish(laptopCommandTopic, JSON.stringify({ command: 'sensors' }));
                     break;
                 case 'files':
                     client.publish(laptopCommandTopic, JSON.stringify({ command: 'open_files' }));
-                    print('Asking phone to open file picker...');
+                    break;
+                case 'contacts':
+                    client.publish(laptopCommandTopic, JSON.stringify({ command: 'open_contacts' }));
+                    break;
+                case 'msg':
+                    const message = args.slice(1).join(' ');
+                    if (message) {
+                        if (dataChannel && dataChannel.readyState === 'open') {
+                            dataChannel.send(JSON.stringify({ type: 'message', text: message }));
+                            print(`Sent to phone: ${message}`, 'success-text');
+                        } else print('Data channel not open. Start camera first.', 'error-text');
+                    } else print('Usage: msg <text>', 'error-text');
                     break;
                 case 'clear':
                     terminalContent.innerHTML = '';
