@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Kali Terminal – Remote Phone</title>
+    <link href="https://fonts.googleapis.com/css2?family=Ubuntu+Mono:wght@400;700&display=swap" rel="stylesheet">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            background: #1a1a1a;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            width: 100vw;
+            overflow: hidden;
+            font-family: 'Ubuntu Mono', 'Courier New', monospace;
+        }
+        .terminal-window {
+            width: 100%;
+            height: 100%;
+            max-width: 1200px;
+            max-height: 800px;
+            margin: 20px;
+            background: #0d0d0d;
+            border: 1px solid #333;
+            border-radius: 8px;
+            box-shadow: 0 0 30px rgba(0,0,0,0.8);
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            position: relative;
+        }
+        .title-bar {
+            background: linear-gradient(to bottom, #2a2a2a, #1a1a1a);
+            border-bottom: 1px solid #444;
+            padding: 6px 10px;
+            display: flex;
+            align-items: center;
+            user-select: none;
+            flex-shrink: 0;
+        }
+        .menu-bar { display: flex; align-items: center; gap: 4px; flex: 1; }
+        .menu-item {
+            color: #ccc;
+            font-size: 14px;
+            padding: 4px 8px;
+            border-radius: 4px;
+            transition: background 0.2s, color 0.2s;
+            cursor: default;
+            white-space: nowrap;
+        }
+        .menu-item:hover { background: #3a3a3a; color: #fff; }
+        .title-center {
+            flex: 1;
+            text-align: center;
+            color: #fff;
+            font-size: 16px;
+            font-weight: 700;
+            letter-spacing: 0.5px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .window-controls { display: flex; align-items: center; gap: 8px; flex: 1; justify-content: flex-end; }
+        .window-control {
+            width: 24px; height: 24px;
+            display: flex; align-items: center; justify-content: center;
+            border-radius: 4px;
+            color: #aaa;
+            cursor: default;
+            transition: background 0.2s, color 0.2s;
+            font-size: 16px;
+        }
+        .window-control:hover { background: #444; color: #fff; }
+        .window-control.close:hover { background: #c0392b; color: #fff; }
+        .terminal-content {
+            flex: 1;
+            background: radial-gradient(ellipse at center, #1a1a1a 0%, #0a0a0a 80%);
+            padding: 20px 25px;
+            overflow-y: auto;
+            position: relative;
+            scrollbar-width: thin;
+            scrollbar-color: #555 #1a1a1a;
+        }
+        .terminal-content::-webkit-scrollbar { width: 6px; }
+        .terminal-content::-webkit-scrollbar-track { background: #1a1a1a; }
+        .terminal-content::-webkit-scrollbar-thumb { background: #555; border-radius: 3px; }
+        .terminal-content::-webkit-scrollbar-thumb:hover { background: #777; }
+        .dragon-watermark {
+            position: absolute;
+            top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            width: 60%;
+            max-width: 500px;
+            opacity: 0.04;
+            pointer-events: none;
+            z-index: 0;
+        }
+        .dragon-watermark svg { width: 100%; height: auto; fill: #ffffff; }
+        .terminal-line {
+            position: relative;
+            z-index: 1;
+            font-size: 18px;
+            line-height: 1.6;
+            color: #e0e0e0;
+            margin-bottom: 4px;
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+        .prompt-user { color: #e74c3c; font-weight: bold; }
+        .prompt-separator, .prompt-path, .prompt-symbol { color: #ffffff; }
+        .warning-text { color: #f1c40f; }
+        .info-text { color: #3498db; }
+        .error-text { color: #e74c3c; }
+        .success-text { color: #2ecc71; }
+        .input-line {
+            display: flex;
+            align-items: center;
+            padding: 10px 25px 15px 25px;
+            background: #0d0d0d;
+            border-top: 1px solid #333;
+            flex-shrink: 0;
+            position: relative;
+            z-index: 2;
+        }
+        .input-prompt { display: flex; align-items: center; font-size: 18px; white-space: nowrap; margin-right: 8px; }
+        #cmd-input {
+            flex: 1;
+            background: transparent;
+            border: none;
+            color: #e0e0e0;
+            font-family: 'Ubuntu Mono', 'Courier New', monospace;
+            font-size: 18px;
+            outline: none;
+            caret-color: #e0e0e0;
+        }
+        #remoteVideo {
+            position: fixed;
+            bottom: 20px; right: 20px;
+            width: 240px;
+            border: 1px solid #00ff00;
+            border-radius: 5px;
+            background: #000;
+            z-index: 10;
+            display: none;
+            box-shadow: 0 0 20px rgba(0,255,0,0.2);
+        }
+        @media (max-width: 768px) {
+            .terminal-window { margin: 10px; border-radius: 5px; max-height: none; height: calc(100vh - 20px); }
+            .menu-item { font-size: 12px; padding: 3px 6px; }
+            .title-center { font-size: 14px; }
+            .terminal-content { padding: 15px 15px; }
+            .terminal-line { font-size: 16px; }
+            .input-line { padding: 8px 15px 10px 15px; }
+            .input-prompt { font-size: 16px; }
+            #cmd-input { font-size: 16px; }
+            #remoteVideo { width: 180px; bottom: 10px; right: 10px; }
+        }
+    </style>
+</head>
+<body>
+    <div class="terminal-window">
+        <div class="title-bar">
+            <div class="menu-bar">
+                <span class="menu-item">File</span>
+                <span class="menu-item">Actions</span>
+                <span class="menu-item">Edit</span>
+                <span class="menu-item">View</span>
+                <span class="menu-item">Help</span>
+            </div>
+            <div class="title-center">kali@kali: ~</div>
+            <div class="window-controls">
+                <span class="window-control" title="Minimize">&#8722;</span>
+                <span class="window-control" title="Maximize">&#9633;</span>
+                <span class="window-control close" title="Close">&#10005;</span>
+            </div>
+        </div>
+        <div class="terminal-content" id="terminal-content">
+            <div class="dragon-watermark">
+                <svg viewBox="0 0 400 400" xmlns="http://www.w3.org/2000/svg">
+                    <path d="M200 40c-30 0-50 20-50 50v30c0 10-5 20-15 25l-20 10c-10 5-15 15-10 25l10 20c5 10 5 20 0 30l-20 40c-10 15-5 30 10 40l30 20c15 10 25 25 25 40v20c0 10 5 20 15 25h20c15 0 25-10 25-25v-20c0-15 10-30 25-40l30-20c15-10 20-25 10-40l-20-40c-5-10-5-20 0-30l10-20c5-10 0-20-10-25l-20-10c-10-5-15-15-15-25v-30c0-30-20-50-50-50zm0 20c15 0 25 10 25 25v35c0 15 8 30 22 40l25 15c15 10 20 25 10 40l-15 25c-5 10-5 20 0 30l15 25c10 15 5 30-10 40l-25 15c-20 12-32 35-32 60v15c0 10-5 20-15 25h-10c-10-5-15-15-15-25v-15c0-25-12-48-32-60l-25-15c-15-10-20-25-10-40l15-25c5-10 5-20 0-30l-15-25c-10-15-5-30 10-40l25-15c14-8 22-25 22-40v-35c0-15 10-25 25-25z"/>
+                </svg>
+            </div>
+        </div>
+        <div class="input-line">
+            <span class="input-prompt">
+                <span class="prompt-user">kali@kali</span><span class="prompt-separator">:</span><span class="prompt-path">~</span><span class="prompt-symbol">$</span>&nbsp;
+            </span>
+            <input type="text" id="cmd-input" autofocus autocomplete="off" placeholder="Type command...">
+        </div>
+    </div>
+    <video id="remoteVideo" autoplay playsinline></video>
+
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <script>
+        const terminalContent = document.getElementById('terminal-content');
+        const cmdInput = document.getElementById('cmd-input');
+        const remoteVideo = document.getElementById('remoteVideo');
+
+        function print(text, className = '') {
+            const div = document.createElement('div');
+            div.className = 'terminal-line' + (className ? ' ' + className : '');
+            div.textContent = text;
+            terminalContent.appendChild(div);
+            terminalContent.scrollTop = terminalContent.scrollHeight;
+        }
+
+        const roomCode = 'hack-' + Math.random().toString(36).substring(2, 8);
+        const laptopSignalTopic = `webrtc/${roomCode}/laptop-signal`;
+        const phoneSignalTopic = `webrtc/${roomCode}/phone-signal`;
+        const phoneInfoTopic = `webrtc/${roomCode}/phone-info`;
+        const laptopCommandTopic = `webrtc/${roomCode}/laptop-command`;
+
+        let pc = null;
+        let dataChannel = null;
+
+        const client = mqtt.connect('wss://broker.emqx.io:8084/mqtt');
+
+        client.on('connect', () => {
+            print('Connected to MQTT broker.', 'success-text');
+            client.subscribe(phoneSignalTopic);
+            client.subscribe(phoneInfoTopic);
+            print('Waiting for phone...\n');
+        });
+
+        client.on('message', (topic, message) => {
+            const msg = JSON.parse(message.toString());
+            if (topic === phoneInfoTopic) {
+                displayPhoneInfo(msg);
+            } else if (topic === phoneSignalTopic) {
+                handleSignal(msg);
+            }
+        });
+
+        client.on('error', (err) => {
+            print(`MQTT error: ${err.message}`, 'error-text');
+        });
+
+        function displayPhoneInfo(info) {
+            print('\n--- Phone Info ---', 'info-text');
+            for (let key in info) {
+                print(`${key}: ${JSON.stringify(info[key])}`);
+            }
+            print('------------------\n', 'info-text');
+        }
+
+        function handleSignal(signal) {
+            if (signal.type === 'offer') {
+                createPeerConnection();
+                pc.setRemoteDescription(new RTCSessionDescription(signal))
+                    .then(() => pc.createAnswer())
+                    .then(answer => {
+                        pc.setLocalDescription(answer);
+                        client.publish(phoneSignalTopic, JSON.stringify(answer));
+                    });
+            } else if (signal.type === 'answer') {
+                if (pc) pc.setRemoteDescription(new RTCSessionDescription(signal));
+            } else if (signal.candidate) {
+                if (pc) pc.addIceCandidate(new RTCIceCandidate(signal.candidate));
+            }
+        }
+
+        function createPeerConnection() {
+            pc = new RTCPeerConnection();
+            pc.onicecandidate = (event) => {
+                if (event.candidate) {
+                    client.publish(phoneSignalTopic, JSON.stringify({ candidate: event.candidate }));
+                }
+            };
+            pc.ontrack = (event) => {
+                remoteVideo.srcObject = event.streams[0];
+                remoteVideo.style.display = 'block';
+                print('Camera stream started.', 'success-text');
+            };
+            pc.ondatachannel = (event) => {
+                dataChannel = event.channel;
+                dataChannel.onmessage = (e) => {
+                    const data = JSON.parse(e.data);
+                    if (data.type === 'file') {
+                        const blob = new Blob([new Uint8Array(data.file)], { type: data.mime });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = data.name;
+                        a.textContent = `Download ${data.name}`;
+                        const div = document.createElement('div');
+                        div.className = 'terminal-line';
+                        div.appendChild(a);
+                        terminalContent.appendChild(div);
+                        terminalContent.scrollTop = terminalContent.scrollHeight;
+                        print(`Received file: ${data.name}`, 'success-text');
+                    }
+                };
+            };
+        }
+
+        print(`Room code: ${roomCode}`, 'info-text');
+        const phoneUrl = window.location.href.replace('laptop.html', 'phone.html') + '?room=' + roomCode;
+        print(`Phone link: ${phoneUrl}`, 'info-text');
+        const qrDiv = document.createElement('div');
+        qrDiv.style.margin = '10px 0';
+        terminalContent.appendChild(qrDiv);
+        new QRCode(qrDiv, { text: phoneUrl, width: 150, height: 150 });
+
+        cmdInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                const cmd = cmdInput.value.trim();
+                cmdInput.value = '';
+                print(`kali@kali:~$ ${cmd}`);
+                handleCommand(cmd);
+            }
+        });
+
+        function handleCommand(cmd) {
+            const args = cmd.split(' ');
+            switch (args[0].toLowerCase()) {
+                case 'help':
+                    print(`
+Available commands:
+  help               - Show this help
+  camera on          - Start phone camera stream
+  camera off         - Stop phone camera stream
+  files              - Ask phone to open file picker and send files
+  clear              - Clear terminal
+`, 'info-text');
+                    break;
+                case 'camera':
+                    if (args[1] === 'on') {
+                        client.publish(laptopCommandTopic, JSON.stringify({ command: 'camera_on' }));
+                        print('Requesting camera stream...');
+                    } else if (args[1] === 'off') {
+                        if (pc) {
+                            pc.close();
+                            pc = null;
+                            remoteVideo.style.display = 'none';
+                            print('Camera stream stopped.', 'warning-text');
+                        }
+                        client.publish(laptopCommandTopic, JSON.stringify({ command: 'camera_off' }));
+                    } else {
+                        print('Usage: camera on|off', 'error-text');
+                    }
+                    break;
+                case 'files':
+                    client.publish(laptopCommandTopic, JSON.stringify({ command: 'open_files' }));
+                    print('Asking phone to open file picker...');
+                    break;
+                case 'clear':
+                    terminalContent.innerHTML = '';
+                    const watermark = document.createElement('div');
+                    watermark.className = 'dragon-watermark';
+                    watermark.innerHTML = `<svg viewBox="0 0 400 400" xmlns="http://www.w3.org/2000/svg">
+                        <path d="M200 40c-30 0-50 20-50 50v30c0 10-5 20-15 25l-20 10c-10 5-15 15-10 25l10 20c5 10 5 20 0 30l-20 40c-10 15-5 30 10 40l30 20c15 10 25 25 25 40v20c0 10 5 20 15 25h20c15 0 25-10 25-25v-20c0-15 10-30 25-40l30-20c15-10 20-25 10-40l-20-40c-5-10-5-20 0-30l10-20c5-10 0-20-10-25l-20-10c-10-5-15-15-15-25v-30c0-30-20-50-50-50zm0 20c15 0 25 10 25 25v35c0 15 8 30 22 40l25 15c15 10 20 25 10 40l-15 25c-5 10-5 20 0 30l15 25c10 15 5 30-10 40l-25 15c-20 12-32 35-32 60v15c0 10-5 20-15 25h-10c-10-5-15-15-15-25v-15c0-25-12-48-32-60l-25-15c-15-10-20-25-10-40l15-25c5-10 5-20 0-30l-15-25c-10-15-5-30 10-40l25-15c14-8 22-25 22-40v-35c0-15 10-25 25-25z"/>
+                    </svg>`;
+                    terminalContent.appendChild(watermark);
+                    break;
+                default:
+                    print(`Command not found: ${cmd}`, 'error-text');
+            }
+        }
+    </script>
+</body>
+</html>

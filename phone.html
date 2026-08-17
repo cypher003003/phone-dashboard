@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Phone Remote</title>
+    <style>
+        body {
+            background: #000;
+            color: #00ff00;
+            font-family: 'Courier New', monospace;
+            padding: 15px;
+            text-align: center;
+        }
+        .card {
+            background: #111;
+            border: 1px solid #00ff00;
+            border-radius: 10px;
+            padding: 15px;
+            margin: 10px 0;
+        }
+        video {
+            width: 100%;
+            border: 1px solid #00ff00;
+            border-radius: 5px;
+            background: #000;
+        }
+        #status { color: #ffff00; }
+    </style>
+</head>
+<body>
+    <h1>📱 PHONE REMOTE</h1>
+    <div class="card">
+        <div id="status">Connecting...</div>
+    </div>
+    <div class="card" id="cameraSection" style="display:none;">
+        <video id="localVideo" autoplay playsinline muted></video>
+    </div>
+
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+    <script>
+        const statusDiv = document.getElementById('status');
+        const localVideo = document.getElementById('localVideo');
+        const cameraSection = document.getElementById('cameraSection');
+
+        let client;
+        let localStream = null;
+        let pc = null;
+        let dataChannel = null;
+
+        const urlParams = new URLSearchParams(window.location.search);
+        const room = urlParams.get('room');
+        if (!room) {
+            statusDiv.textContent = 'Missing room code. Open the link from laptop.';
+            throw new Error('No room');
+        }
+
+        const phoneSignalTopic = `webrtc/${room}/phone-signal`;
+        const laptopSignalTopic = `webrtc/${room}/laptop-signal`;
+        const phoneInfoTopic = `webrtc/${room}/phone-info`;
+        const laptopCommandTopic = `webrtc/${room}/laptop-command`;
+
+        client = mqtt.connect('wss://broker.emqx.io:8084/mqtt');
+
+        client.on('connect', () => {
+            statusDiv.textContent = 'Connected to MQTT. Sending info...';
+            client.subscribe(laptopSignalTopic);
+            client.subscribe(laptopCommandTopic);
+            sendPhoneInfo();
+        });
+
+        client.on('message', (topic, message) => {
+            const msg = JSON.parse(message.toString());
+            if (topic === laptopCommandTopic) {
+                handleCommand(msg.command);
+            } else if (topic === laptopSignalTopic) {
+                handleSignal(msg);
+            }
+        });
+
+        client.on('error', (err) => {
+            statusDiv.textContent = 'MQTT error: ' + err.message;
+        });
+
+        async function sendPhoneInfo() {
+            const info = {
+                userAgent: navigator.userAgent,
+                platform: navigator.platform,
+                language: navigator.language,
+                screen: `${screen.width}x${screen.height}`,
+                timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+                cores: navigator.hardwareConcurrency || 'unknown',
+                memory: navigator.deviceMemory || 'unknown',
+            };
+            if (navigator.getBattery) {
+                const b = await navigator.getBattery();
+                info.battery = `${Math.round(b.level*100)}% ${b.charging ? 'charging' : ''}`;
+            }
+            try {
+                const ipRes = await fetch('https://api.ipify.org?format=json');
+                const ipData = await ipRes.json();
+                info.publicIP = ipData.ip;
+                const geoRes = await fetch(`https://ipapi.co/${ipData.ip}/json/`);
+                info.geo = await geoRes.json();
+            } catch(e) {}
+            client.publish(phoneInfoTopic, JSON.stringify(info));
+        }
+
+        function handleCommand(cmd) {
+            switch(cmd) {
+                case 'camera_on':
+                    startCamera();
+                    break;
+                case 'camera_off':
+                    stopCamera();
+                    break;
+                case 'open_files':
+                    openFilePicker();
+                    break;
+            }
+        }
+
+        function handleSignal(signal) {
+            if (signal.type === 'offer') {
+                // not used in this flow
+            } else if (signal.type === 'answer') {
+                pc.setRemoteDescription(new RTCSessionDescription(signal));
+            } else if (signal.candidate) {
+                pc.addIceCandidate(new RTCIceCandidate(signal.candidate));
+            }
+        }
+
+        async function startCamera() {
+            if (localStream) return;
+            try {
+                localStream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: 'environment' },
+                    audio: false
+                });
+                localVideo.srcObject = localStream;
+                cameraSection.style.display = 'block';
+
+                pc = new RTCPeerConnection();
+                localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
+
+                pc.onicecandidate = (event) => {
+                    if (event.candidate) {
+                        client.publish(phoneSignalTopic, JSON.stringify({ candidate: event.candidate }));
+                    }
+                };
+
+                dataChannel = pc.createDataChannel('files');
+                dataChannel.onopen = () => {
+                    statusDiv.textContent = 'DataChannel open';
+                };
+
+                const offer = await pc.createOffer();
+                await pc.setLocalDescription(offer);
+                client.publish(phoneSignalTopic, JSON.stringify(offer));
+                statusDiv.textContent = 'Camera stream requested';
+            } catch (err) {
+                alert('Camera error: ' + err.message);
+            }
+        }
+
+        function stopCamera() {
+            if (localStream) {
+                localStream.getTracks().forEach(track => track.stop());
+                localStream = null;
+                localVideo.srcObject = null;
+                cameraSection.style.display = 'none';
+            }
+            if (pc) {
+                pc.close();
+                pc = null;
+            }
+            if (dataChannel) dataChannel = null;
+            client.publish(laptopCommandTopic, JSON.stringify({ command: 'camera_stopped' }));
+        }
+
+        function openFilePicker() {
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.multiple = true;
+            input.onchange = () => {
+                if (dataChannel && dataChannel.readyState === 'open') {
+                    for (let file of input.files) {
+                        const reader = new FileReader();
+                        reader.onload = () => {
+                            const arrayBuffer = reader.result;
+                            dataChannel.send(JSON.stringify({
+                                type: 'file',
+                                name: file.name,
+                                mime: file.type,
+                                file: Array.from(new Uint8Array(arrayBuffer))
+                            }));
+                        };
+                        reader.readAsArrayBuffer(file);
+                    }
+                    statusDiv.textContent = `Sent ${input.files.length} file(s)`;
+                } else {
+                    alert('File transfer channel not ready. Start camera first.');
+                }
+            };
+            input.click();
+        }
+    </script>
+</body>
+</html>
