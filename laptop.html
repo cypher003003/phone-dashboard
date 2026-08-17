@@ -249,17 +249,26 @@
 
         function handleSignal(signal) {
             if (signal.type === 'offer') {
+                print('Received offer from phone.', 'info-text');
                 createPeerConnection();
                 pc.setRemoteDescription(new RTCSessionDescription(signal))
                     .then(() => pc.createAnswer())
                     .then(answer => {
                         pc.setLocalDescription(answer);
-                        client.publish(phoneSignalTopic, JSON.stringify(answer));
-                    });
+                        client.publish(laptopSignalTopic, JSON.stringify(answer)); // FIXED
+                        print('Sent answer to phone.', 'success-text');
+                    })
+                    .catch(err => print(`Error creating answer: ${err}`, 'error-text'));
             } else if (signal.type === 'answer') {
-                if (pc) pc.setRemoteDescription(new RTCSessionDescription(signal));
+                if (pc) {
+                    pc.setRemoteDescription(new RTCSessionDescription(signal));
+                    print('Received answer from phone.', 'success-text');
+                }
             } else if (signal.candidate) {
-                if (pc) pc.addIceCandidate(new RTCIceCandidate(signal.candidate));
+                if (pc) {
+                    pc.addIceCandidate(new RTCIceCandidate(signal.candidate));
+                    print('Received ICE candidate.', 'info-text');
+                }
             }
         }
 
@@ -267,7 +276,8 @@
             pc = new RTCPeerConnection();
             pc.onicecandidate = (event) => {
                 if (event.candidate) {
-                    client.publish(phoneSignalTopic, JSON.stringify({ candidate: event.candidate }));
+                    client.publish(laptopSignalTopic, JSON.stringify({ candidate: event.candidate })); // FIXED
+                    print('Sent ICE candidate.', 'info-text');
                 }
             };
             pc.ontrack = (event) => {
